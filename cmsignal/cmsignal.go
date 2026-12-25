@@ -49,6 +49,8 @@ type Signals struct {
 	Samples [][]uint8 `json:"-"`
 	// Frames は局ロゴを見たコマの数（1 秒ごと）
 	Frames int `json:"-"`
+	// corners は局ロゴを見るコマ（Options.deferLogo）
+	corners []corners
 }
 
 // Options は解析の仕方
@@ -66,6 +68,8 @@ type Options struct {
 	Threads int
 	// Stdin があれば ffmpeg の標準入力に流し込む（input は pipe:0 を読む。巻き戻し用のセグメントをつなげた TS）
 	Stdin io.Reader
+	// deferLogo なら局ロゴの度合いを出さず、コマを Signals.corners に残す（ほかの区間とまとめてロゴの型を覚える。Logo のときだけ）
+	deferLogo bool
 }
 
 // Args は input（-i まで）から手がかりを取り出す ffmpeg の引数。無音とシーンチェンジは標準エラーに書き（Parse で読む）、
@@ -163,7 +167,11 @@ func (a Analyzer) Run(ctx context.Context, input []string, opts Options) (Signal
 		return Signals{}, fmt.Errorf("ffmpeg: %w: %s", err, lastLines(tail.String()))
 	}
 	if opts.Logo {
-		s.Logo = roundScores(LogoScores(frames))
+		if opts.deferLogo {
+			s.corners = frames
+		} else {
+			s.Logo = roundScores(LogoScores(frames))
+		}
 		if opts.Watermark != nil {
 			s.Watermark = roundScores(WatermarkScores(frames, opts.Watermark))
 		}

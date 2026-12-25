@@ -2,10 +2,12 @@ package cmsignal
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"math/rand/v2"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
@@ -75,6 +77,65 @@ func TestLogoScoresPrefersLongerPresence(t *testing.T) {
 	if scores == nil || scores[30] < 0.5 || scores[90] > 0.2 || scores[200] < 0.5 {
 		t.Errorf("ワイプではなくロゴの隅を使うはず: 30 秒 %.2f, 90 秒 %.2f, 200 秒 %.2f", scores[30], scores[90], scores[200])
 	}
+}
+
+// TestAnalyzeStreamsSharesLogo は、番組の途中で切れた区間のうち CM のない区間でも、ほかの区間とまとめて覚えたロゴを使うことを確かめる
+func TestAnalyzeStreamsSharesLogo(t *testing.T) {
+	// 区間 1 は 60〜150 秒が CM。区間 2 は CM がなくロゴが出続け、テロップ（左上の枠）が 0〜150 秒にだけ出る
+	const n = 300
+	logo, telop := make([]bool, 2*n), make([]bool, 2*n)
+	for i := range logo {
+		logo[i] = i < 60 || i >= 150
+		telop[i] = i >= n && i < n+150
+	}
+	frames := logoFrames(logo, telop)
+	parts := [][]corners{frames[:n], frames[n:]}
+	// 区間 2 だけで覚えると、出たり消えたりするテロップをロゴと取り違える
+	if s := LogoScores(parts[1]); s == nil || s[200] > 0.2 {
+		t.Fatalf("区間 2 だけではテロップをロゴと取り違えるはず: %v", s)
+	}
+
+	opened, closed, ran := 0, 0, 0
+	run := func(_ context.Context, _ []string, opts Options) (Signals, error) {
+		if !opts.Logo || !opts.deferLogo || opts.Stdin == nil || opened != closed+1 {
+			t.Errorf("区間を 1 つずつ開いて流し込むはず: %+v（開いた %d、閉じた %d）", opts, opened, closed)
+		}
+		ran++
+		return Signals{Silences: [][2]float64{{float64(ran), float64(ran) + 1}}, corners: parts[ran-1]}, nil
+	}
+	open := func() (io.ReadCloser, error) {
+		opened++
+		return closeCounter{strings.NewReader(""), &closed}, nil
+	}
+	r := NewRecorded(fakeRecordedSource{finished: true}, run, nil, NewGate(1), slog.New(slog.DiscardHandler))
+	got, err := r.AnalyzeStreams(context.Background(), []func() (io.ReadCloser, error){open, open}, 0, 1)
+	if err != nil || len(got) != 2 || closed != 2 {
+		t.Fatalf("%d 区間、閉じた %d: %v", len(got), closed, err)
+	}
+	for i, s := range got {
+		if len(s.Logo) != n || s.Silences[0][0] != float64(i+1) || s.corners != nil {
+			t.Fatalf("区間 %d の手がかり: 度合い %d 個、無音 %v", i+1, len(s.Logo), s.Silences)
+		}
+	}
+	if a := got[0].Logo; a[30] < 0.5 || a[90] > 0.2 || a[200] < 0.5 {
+		t.Errorf("区間 1: 30 秒 %.2f, 90 秒 %.2f, 200 秒 %.2f", a[30], a[90], a[200])
+	}
+	for i, v := range got[1].Logo {
+		if v < 0.5 {
+			t.Errorf("区間 2 の %d 秒はロゴがあるのに %.2f", i, v)
+		}
+	}
+}
+
+// closeCounter は閉じた数を数える
+type closeCounter struct {
+	io.Reader
+	closed *int
+}
+
+func (c closeCounter) Close() error {
+	*c.closed++
+	return nil
 }
 
 func TestLogoScoresWithoutLogo(t *testing.T) {

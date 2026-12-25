@@ -1,6 +1,7 @@
 package cmsignal
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -206,6 +207,42 @@ func makeSegments(t *testing.T, ffmpeg string) []string {
 		paths = append(paths, filepath.Join(dir, strconv.Itoa(i)+".ts"))
 	}
 	return paths
+}
+
+// TestAnalyzeStreamsSegments は、つながっていない 2 つの区間の TS を ffmpeg に流し込み、区間ごとに先頭からの時刻の手がかりが返ることを確かめる
+func TestAnalyzeStreamsSegments(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg がありません")
+	}
+	paths := makeSegments(t, ffmpeg)
+	open := func(paths []string) func() (io.ReadCloser, error) {
+		return func() (io.ReadCloser, error) {
+			var b []byte
+			for _, p := range paths {
+				seg, err := os.ReadFile(p)
+				if err != nil {
+					return nil, err
+				}
+				b = append(b, seg...)
+			}
+			return io.NopCloser(bytes.NewReader(b)), nil
+		}
+	}
+	r := NewRecorded(fakeRecordedSource{finished: true}, Analyzer{FFmpeg: ffmpeg}.Run, nil, NewGate(1), slog.New(slog.DiscardHandler))
+	// 9.5〜10.5 秒の無音は、0 秒から始まる区間では 9.5 秒、6 秒から始まる区間では 3.5 秒
+	got, err := r.AnalyzeStreams(context.Background(), []func() (io.ReadCloser, error){open(paths), open(paths[3:])}, 0, 1)
+	if err != nil || len(got) != 2 {
+		t.Fatalf("%d 区間: %v", len(got), err)
+	}
+	for i, from := range []float64{9.5, 3.5} {
+		if s := got[i].Silences; len(s) != 1 || math.Abs(s[0][0]-from) > 0.2 {
+			t.Errorf("区間 %d の無音 %v、%.1f 秒からのはず", i+1, s, from)
+		}
+	}
+	if got[0].Frames < 14 || got[0].Frames > 16 || got[1].Frames < 8 || got[1].Frames > 10 {
+		t.Errorf("局ロゴを見たコマ %d・%d、14〜16・8〜10 のはず", got[0].Frames, got[1].Frames)
+	}
 }
 
 // TestAnalyzerStreamSegments は、2 秒ずつの TS をつなげて標準入力に流し込み、キーフレームだけで解析する（巻き戻し用のセグメントから CM を集めるとき）。

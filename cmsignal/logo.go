@@ -77,6 +77,20 @@ func LogoScores(frames []corners) []float32 {
 	return scores
 }
 
+// logoScoresByPart は、同じ番組のつながっていない区間（parts）のコマをまとめてロゴの型を 1 つ覚え、区間ごとの度合いを返す。
+// 区間ごとに覚えると、CM のない区間では、出たり消えたりする話題のテロップをロゴと取り違える（本編をロゴのない CM とみなす）
+func logoScoresByPart(parts [][]corners) [][]float32 {
+	out := make([][]float32, len(parts))
+	scores := LogoScores(slices.Concat(parts...))
+	if scores == nil {
+		return out
+	}
+	for i, p := range parts {
+		out[i], scores = scores[:len(p):len(p)], scores[len(p):]
+	}
+	return out
+}
+
 // LogoModel はロゴの型（どちらの隅か、画素ごとの輪郭、輪郭の強い画素）
 type LogoModel struct {
 	side   int

@@ -167,18 +167,36 @@ func (r *Recorded) Wait(ctx context.Context, videoFileID, channelID int64, title
 	}
 }
 
-// AnalyzeStream は TS（巻き戻し用のセグメントをつなげたもの）を流し込んで、録画と同じく手がかりを取り出す（覚えておかない）。
-// 時刻は ts の先頭からの秒数。channelID の局のウォーターマークの型があれば使う（ここでは型を覚えない）
-func (r *Recorded) AnalyzeStream(ctx context.Context, ts io.Reader, channelID int64, threads int) (Signals, error) {
-	opts := Options{KeyframesOnly: true, Logo: true, Watermark: r.watermarks.Template(channelID), Threads: threads, Stdin: ts}
-	var signals Signals
+// AnalyzeStreams は、同じ番組のつながっていない区間ごとの TS（巻き戻し用のセグメントをつなげたもの）を流し込んで、
+// 録画と同じく手がかりを取り出す（覚えておかない）。局ロゴの型は全部の区間から 1 つ覚え、手がかりは区間ごとに返す。
+// parts は区間の TS を開く（1 つずつ開いて閉じる）。時刻はそれぞれの区間の先頭からの秒数。
+// channelID の局のウォーターマークの型があれば使う（ここでは型を覚えない）
+func (r *Recorded) AnalyzeStreams(ctx context.Context, parts []func() (io.ReadCloser, error), channelID int64, threads int) ([]Signals, error) {
+	out := make([]Signals, len(parts))
+	frames := make([][]corners, len(parts))
+	for i, open := range parts {
+		err := r.gate.Do(ctx, func() error {
+			ts, err := open()
+			if err != nil {
+				return err
+			}
+			defer ts.Close()
+			out[i], err = r.run(ctx, []string{"-f", "mpegts", "-i", "pipe:0"}, Options{KeyframesOnly: true, Logo: true,
+				Watermark: r.watermarks.Template(channelID), Threads: threads, Stdin: ts, deferLogo: true})
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		frames[i], out[i].corners = out[i].corners, nil
+	}
 	err := r.gate.Do(ctx, func() error {
-		var err error
-		signals, err = r.run(ctx, []string{"-f", "mpegts", "-i", "pipe:0"}, opts)
-		return err
+		for i, scores := range logoScoresByPart(frames) {
+			out[i].Logo = roundScores(scores)
+		}
+		return nil
 	})
-	signals.Samples = nil
-	return signals, err
+	return out, err
 }
 
 func (r *Recorded) analyze(videoFileID, channelID int64, title string, threads int) {
