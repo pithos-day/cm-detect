@@ -332,6 +332,26 @@ func (r recording) grade(t *testing.T, detected []Span) (missed, extra int) {
 	return missed, extra
 }
 
+// TestDetectCMDropsProgramWithWatermark は、ロゴが消えて 15 秒おきの無音が並んでも、局のウォーターマークが出ていれば
+// 本編とみなし、CM の中で少し残るくらいなら CM のままにすることを確かめる
+func TestDetectCMDropsProgramWithWatermark(t *testing.T) {
+	logo := logoOf([2]float64{300, 1}, [2]float64{90, 0}, [2]float64{510, 1})
+	span := Span{0, 900}
+	cm := []Span{{300, 390}}
+	for _, c := range []struct {
+		name string
+		wm   []float64
+		want []Span
+	}{
+		{"型のない局", nil, cm},
+		{"CM の中で消える", logoOf([2]float64{300, 0.8}, [2]float64{90, 0}, [2]float64{510, 0.8}), cm},
+		{"CM の中でも少し合う", logoOf([2]float64{300, 0.8}, [2]float64{90, 0.22}, [2]float64{510, 0.8}), cm},
+		{"出たまま", logoOf([2]float64{300, 0.4}, [2]float64{90, 0.39}, [2]float64{510, 0.4}), nil},
+	} {
+		wantSpans(t, c.name, DetectCM(cmSilences(300, 390), logo, c.wm, span, true, false), c.want)
+	}
+}
+
 // TestDetectCMRecordings は、実際の録画の手がかりで、人が確かめた CM の範囲と比べる
 func TestDetectCMRecordings(t *testing.T) {
 	// 録画ごとに許す、取りこぼしの秒数の上限（今の結果。悪くなったら落とす）。書いていない録画と誤検出は 0。

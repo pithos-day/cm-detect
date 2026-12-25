@@ -88,6 +88,9 @@ const (
 	detWatermarkBefore = 10.0
 	// ウォーターマークが戻ったとみなすのに、戻ってから見る長さ（秒）
 	detWatermarkAfter = 3.0
+	// 区間の半分以上でウォーターマークがこれより出ていれば、CM ではなく本編とみなす。
+	// 実際の録画（4 局の 38 本）の CM は、録画の先頭の余白を除いて 0.22 まで、ロゴを取り違えて CM にした本編は 0.39 からだった
+	detWatermarkProgram = 0.3
 )
 
 // jsRound は JavaScript の Math.round（.5 は大きい方へ）
@@ -479,6 +482,16 @@ func trimByWatermark(ranges []Span, wm []float64, span Span) []Span {
 	return out
 }
 
+// dropByWatermark は、局のウォーターマークが出ている区間を除く（番組ロゴだけが消えた本編や、テロップをロゴと取り違えたもの）
+func dropByWatermark(ranges []Span, wm []float64, span Span) []Span {
+	if len(wm) == 0 {
+		return ranges
+	}
+	return slices.DeleteFunc(slices.Clone(ranges), func(r Span) bool {
+		return watermarkMedian(wm, span, r.From, r.To) > detWatermarkProgram
+	})
+}
+
 // DetectCM は見分け方 D（edges が true なら E）で CM の区間を決める。
 // span は対象の区間、logo・watermark は span.From から 1 秒ごとの度合い（なければ空）。
 // lateStart は録画が番組の途中から始まっている（先頭の前の枠の CM を足さない）
@@ -486,6 +499,7 @@ func DetectCM(silences [][2]float64, logo, watermark []float64, span Span, edges
 	boundaries := cmBoundaries(silences, detBoundaryMin)
 	chains := chainBoundaries(boundaries)
 	d := trimByWatermark(combinedCM(logo, watermark, chains, boundaries, span), watermark, span)
+	d = dropByWatermark(d, watermark, span)
 	if !edges {
 		return d
 	}
